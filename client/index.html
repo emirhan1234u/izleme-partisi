@@ -62,6 +62,8 @@
             <button class="pill" id="userCount" aria-label="Odadakiler">👥 1</button>
             <span class="pill" id="roleBadge"></span>
           </div>
+          <button id="lockBtn" class="icon-btn" aria-label="Ekranı kilitle" title="Ekranı kilitle: kimsenin fare/klavyesi geçmez" hidden>🔓</button>
+          <button id="closeRoomBtn" class="icon-btn danger" aria-label="Odayı kapat" title="Odayı herkes için kapat" hidden>⏻</button>
           <button id="chatBtn" class="icon-btn" aria-label="Sohbet">💬<span id="unread" class="badge" hidden></span></button>
           <button id="shareBtn" class="icon-btn" aria-label="Linki paylaş">🔗</button>
         </div>
@@ -73,6 +75,8 @@
           <button id="iosFsBtn" class="icon-btn" aria-label="Video tam ekran (iOS)" hidden>📺</button>
           <button id="fsBtn" class="icon-btn" aria-label="Tam ekran">⛶</button>
         </div>
+
+        <div id="lockBadge" hidden>🔒 Ekran kilitli</div>
 
         <!-- Panel kapalıyken gelen mesajlar kısa süre video üstünde görünür -->
         <div id="bubbles" aria-live="polite"></div>

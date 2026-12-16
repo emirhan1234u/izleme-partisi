@@ -1,6 +1,6 @@
 import express from 'express';
 import { createServer } from 'node:http';
-import { randomInt } from 'node:crypto';
+import { randomInt, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -11,6 +11,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 2; // aynı anda açık VM sınırı (kota koruması)
 const CREATE_PIN = process.env.CREATE_PIN || ''; // boş değilse oda oluşturmak için gerekir
 const EMPTY_GRACE_MS = (Number(process.env.EMPTY_GRACE_SECONDS) || 60) * 1000;
+const HOST_GRACE_MS = (Number(process.env.HOST_GRACE_SECONDS) || 45) * 1000; // oda sahibi ayrılınca
 const NICK_MAX = 24;
 const MSG_MAX = 300;
 const HISTORY_MAX = 60;
@@ -21,7 +22,7 @@ app.use(express.json({ limit: '10kb' }));
 const server = createServer(app);
 const io = new Server(server, { pingInterval: 10000, pingTimeout: 8000 });
 
-/** code → { code, sessionId, embedUrl, adminToken, history, createdAt, users: Map<socketId, user>, emptyTimer, closing } */
+/** code → { code, sessionId, embedUrl, adminToken, hostKey, grants, locked, history, users: Map<socketId, user>, … } */
 const rooms = new Map();
 
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // karışan karakterler (0/O, 1/I/L) yok
@@ -35,8 +36,38 @@ function newCode() {
 const normCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 const cleanNick = (n) => String(n || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, NICK_MAX) || 'Misafir';
 
+// ---------- Kontrol izinleri ----------
+// Kontrol edebilir mi (izin): PC'de ve (oda sahibi ya da oda sahibi izin vermiş).
+const canControl = (room, u) => !u.mobile && (u.host || room.grants.has(u.clientId));
+// Şu an Hyperbeam'de "control" rolü olmalı mı: izin var + oda kilitli değil + Hyperbeam'e bağlı.
+const wantsControl = (room, u) => canControl(room, u) && !room.locked && !!u.hbUserId;
+
 const userList = (room) =>
-  [...room.users.values()].map(({ id, nick, mobile, control }) => ({ id, nick, mobile, control }));
+  [...room.users.values()].map((u) => ({
+    id: u.id, nick: u.nick, mobile: u.mobile, host: u.host, canControl: canControl(room, u), control: u.controlActive,
+  }));
+const broadcastUsers = (room) => io.to(room.code).emit('users', userList(room));
+const broadcastState = (room) => io.to(room.code).emit('room-state', { locked: room.locked });
+
+// Kullanıcı başına sıraya alınır: art arda kilit/izin değişince istekler karışmasın.
+function syncControl(room, u) {
+  u.queue = (u.queue || Promise.resolve()).then(async () => {
+    if (room.closing || !room.users.has(u.id)) return;
+    const want = wantsControl(room, u);
+    if (want === u.controlActive) return;
+    try {
+      if (want) await hb.grantControl(room.embedUrl, room.adminToken, u.hbUserId);
+      else await hb.revokeControl(room.embedUrl, room.adminToken, u.hbUserId);
+      u.controlActive = want;
+    } catch (e) {
+      console.error(`[oda ${room.code}] kontrol ${want ? 'verilemedi' : 'alınamadı'}:`, e.message);
+      io.to(u.id).emit('control-error');
+    }
+    broadcastUsers(room);
+  });
+  return u.queue;
+}
+const syncAll = (room) => Promise.all([...room.users.values()].map((u) => syncControl(room, u)));
 
 function pushMessage(room, msg) {
   msg = { ts: Date.now(), ...msg };
@@ -57,6 +88,7 @@ async function closeRoom(room, reason) {
   if (room.closing) return;
   room.closing = true;
   clearTimeout(room.emptyTimer);
+  clearTimeout(room.hostGoneTimer);
   rooms.delete(room.code);
   io.to(room.code).emit('room-closed', { reason });
   io.in(room.code).socketsLeave(room.code);
@@ -85,6 +117,10 @@ app.post('/api/rooms', async (req, res) => {
       embedUrl: vm.embed_url,
       adminToken: vm.admin_token, // sadece sunucuda kalır
       history: [],
+      hostKey: randomBytes(18).toString('base64url'), // sadece odayı kuran tarayıcıya verilir
+      grants: new Set(), // oda sahibinin kontrol verdiği kişilerin clientId'leri
+      locked: false,
+      hostGoneTimer: null,
       createdAt: Date.now(),
       users: new Map(),
       emptyTimer: null,
@@ -93,7 +129,7 @@ app.post('/api/rooms', async (req, res) => {
     rooms.set(room.code, room);
     scheduleEmptyClose(room); // oluşturan kişi hiç girmezse de kapansın
     console.log(`[oda ${room.code}] oluşturuldu, VM ${vm.session_id}`);
-    res.json({ code: room.code });
+    res.json({ code: room.code, hostKey: room.hostKey });
   } catch (e) {
     console.error('VM oluşturulamadı:', e.message);
     const extErr = /Eklenti|manifest\.json/.test(e.message) || (e.status === 400 && /extension/i.test(e.message));
@@ -126,36 +162,74 @@ if (fs.existsSync(dist)) {
 io.on('connection', (socket) => {
   let room = null;
   let user = null;
+  const isHost = () => !!(room && user?.host);
 
-  socket.on('join', ({ code, nick, mobile, rejoin } = {}, ack) => {
+  socket.on('join', ({ code, nick, mobile, rejoin, clientId, hostKey } = {}, ack) => {
     if (typeof ack !== 'function') return;
     const r = rooms.get(normCode(code));
     if (!r || r.closing) return ack({ error: 'Oda bulunamadı veya kapanmış.' });
     room = r;
-    user = { id: socket.id, nick: cleanNick(nick), mobile: !!mobile, control: false, hbUserId: null };
+    user = {
+      id: socket.id,
+      clientId: typeof clientId === 'string' ? clientId.slice(0, 64) : socket.id,
+      nick: cleanNick(nick),
+      mobile: !!mobile,
+      host: typeof hostKey === 'string' && hostKey === room.hostKey,
+      hbUserId: null,
+      controlActive: false,
+    };
     room.users.set(socket.id, user);
     clearTimeout(room.emptyTimer);
+    if (user.host && room.hostGoneTimer) {
+      clearTimeout(room.hostGoneTimer);
+      room.hostGoneTimer = null;
+      systemMsg(room, 'Oda sahibi geri döndü');
+    }
     socket.join(room.code);
-    // embed_url izlemek için zorunlu; admin_token ve API key asla gönderilmez.
-    ack({ ok: true, code: room.code, embedUrl: room.embedUrl, me: socket.id, users: userList(room), history: room.history });
-    io.to(room.code).emit('users', userList(room));
-    if (!rejoin) systemMsg(room, `${user.nick} katıldı`);
+    // embed_url izlemek için zorunlu; admin_token, hostKey ve API key asla gönderilmez.
+    ack({
+      ok: true, code: room.code, embedUrl: room.embedUrl, me: socket.id,
+      users: userList(room), history: room.history, locked: room.locked,
+    });
+    broadcastUsers(room);
+    if (!rejoin) systemMsg(room, `${user.nick} katıldı${user.host ? ' (oda sahibi)' : ''}`);
   });
 
   // İstemci Hyperbeam'e bağlanınca kendi Hyperbeam userId'sini bildirir.
-  socket.on('hb-ready', async ({ hbUserId } = {}) => {
+  socket.on('hb-ready', ({ hbUserId } = {}) => {
     if (!room || !user || typeof hbUserId !== 'string' || hbUserId.length > 100) return;
     user.hbUserId = hbUserId;
-    if (user.mobile) return; // mobil = sadece izleyici, rol verilmez
-    try {
-      await hb.grantControl(room.embedUrl, room.adminToken, hbUserId);
-      user.control = true;
-      socket.emit('control', { enabled: true });
-      io.to(room.code).emit('users', userList(room));
-    } catch (e) {
-      console.error(`[oda ${room.code}] kontrol verilemedi:`, e.message);
-      socket.emit('control', { enabled: false, error: true });
-    }
+    user.controlActive = false; // yeni Hyperbeam bağlantısında rol yok, yeniden ver
+    syncControl(room, user);
+  });
+
+  // Oda sahibi: bir PC kullanıcısına kontrol ver / geri al
+  socket.on('set-control', ({ userId, enabled } = {}) => {
+    if (!isHost()) return;
+    const target = room.users.get(userId);
+    if (!target || target.host || target.mobile) return;
+    if (enabled) room.grants.add(target.clientId);
+    else room.grants.delete(target.clientId);
+    systemMsg(room, enabled ? `${target.nick} artık kontrol edebilir` : `${target.nick} kontrolü bıraktı`);
+    // aynı kişinin diğer sekmeleri de
+    for (const u of room.users.values()) if (u.clientId === target.clientId) syncControl(room, u);
+    broadcastUsers(room);
+  });
+
+  // Kilit: kontrol izni olan herkes açıp kapatabilir. Kilitliyken kimsenin girdisi geçmez.
+  socket.on('set-lock', ({ locked } = {}) => {
+    if (!room || !user || !canControl(room, user)) return;
+    locked = !!locked;
+    if (room.locked === locked) return;
+    room.locked = locked;
+    broadcastState(room);
+    systemMsg(room, `${user.nick} ekranı ${locked ? 'kilitledi 🔒' : 'açtı 🔓'}`);
+    syncAll(room);
+  });
+
+  // Oda sahibi: odayı herkes için kapat
+  socket.on('close-room', () => {
+    if (isHost()) closeRoom(room, 'host-closed');
   });
 
   // Sohbet (basit hız sınırı: 5 sn'de en fazla 6 mesaj)
@@ -184,15 +258,24 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     if (!room || !user) return;
-    room.users.delete(socket.id);
-    io.to(room.code).emit('users', userList(room));
-    // Kısa kopmalarda (yeniden bağlanma) "ayrıldı" spam'i olmasın
-    const { nick } = user;
     const r = room;
+    r.users.delete(socket.id);
+    if (r.closing) return;
+    broadcastUsers(r);
+    // Kısa kopmalarda (yeniden bağlanma) "ayrıldı" spam'i olmasın
+    const { nick, clientId } = user;
     setTimeout(() => {
-      if (!r.closing && ![...r.users.values()].some((u) => u.nick === nick)) systemMsg(r, `${nick} ayrıldı`);
+      if (!r.closing && ![...r.users.values()].some((u) => u.clientId === clientId)) systemMsg(r, `${nick} ayrıldı`);
     }, 8000);
-    if (room.users.size === 0 && !room.closing) scheduleEmptyClose(room);
+    // Oda sahibi gittiyse (sekme/tarayıcı kapandı) ve geri dönmezse oda kapanır
+    if (user.host && ![...r.users.values()].some((u) => u.host) && !r.hostGoneTimer) {
+      systemMsg(r, `Oda sahibi ayrıldı. ${HOST_GRACE_MS / 1000} sn içinde dönmezse oda kapanacak.`);
+      r.hostGoneTimer = setTimeout(() => {
+        r.hostGoneTimer = null;
+        if (![...r.users.values()].some((u) => u.host)) closeRoom(r, 'host-left');
+      }, HOST_GRACE_MS);
+    }
+    if (r.users.size === 0) scheduleEmptyClose(r);
   });
 });
 

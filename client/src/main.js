@@ -9,6 +9,12 @@ const store = {
   set: (k, v) => { try { localStorage.setItem('wp.' + k, v); } catch {} },
 };
 
+const clientId = store.get('cid') || (() => {
+  const id = (crypto.randomUUID?.() || Math.random().toString(36).slice(2) + Date.now().toString(36));
+  store.set('cid', id);
+  return id;
+})();
+
 const ua = navigator.userAgent;
 const isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isMobile = isIOS || /Android|Mobi/i.test(ua) ||
@@ -79,7 +85,8 @@ $('createBtn').onclick = async () => {
   $('createBtn').disabled = true;
   $('createBtn').textContent = 'Sanal tarayıcı açılıyor…';
   try {
-    const { code } = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ pin: $('pin').value, region: $('region').value }) });
+    const { code, hostKey } = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ pin: $('pin').value, region: $('region').value }) });
+    store.set('host.' + code, hostKey); // bu tarayıcı oda sahibi
     history.pushState(null, '', `/r/${code}`);
     enterRoom(code, { justCreated: true });
   } catch (e) {
@@ -111,6 +118,8 @@ let hbUserId = null;
 let started = false;
 let ended = false;
 let joinedOnce = false;
+let me = { host: false, canControl: false, control: false };
+let locked = false;
 
 async function enterRoom(c, { justCreated = false } = {}) {
   code = c;
@@ -120,7 +129,9 @@ async function enterRoom(c, { justCreated = false } = {}) {
   $('room').hidden = false;
   document.body.classList.add('in-room');
   $('roomCode').textContent = code;
-  $('roleBadge').textContent = isMobile ? 'İzleyici' : '';
+  me = { host: false, canControl: false, control: false };
+  locked = false;
+  applyRoomState();
   $('ended').hidden = $('warn').hidden = $('sharePanel').hidden = true;
   $('startError').textContent = '';
   $('iosFsBtn').hidden = true;
@@ -178,10 +189,12 @@ function connectSocket() {
 
   socket.on('connect', () => {
     const rejoin = joinedOnce;
-    socket.emit('join', { code, nick: store.get('nick'), mobile: isMobile, rejoin }, (res) => {
+    const hostKey = store.get('host.' + code) || undefined;
+    socket.emit('join', { code, nick: store.get('nick'), mobile: isMobile, rejoin, clientId, hostKey }, (res) => {
       if (res?.error) return showEnded(res.error);
       joinedOnce = true;
       myId = res.me;
+      locked = !!res.locked;
       if (!hb) startHyperbeam(res.embedUrl);
       else if (hbUserId) socket.emit('hb-ready', { hbUserId }); // yeniden bağlanınca kontrolü geri al
       updateUsers(res.users);
@@ -195,14 +208,24 @@ function connectSocket() {
   socket.on('users', updateUsers);
   socket.on('chat', (m) => addMessage(m));
   socket.on('chat-error', toast);
-  socket.on('control', ({ enabled, error }) => {
-    if (!isMobile) $('roleBadge').textContent = enabled ? '🖱 Kontrol sende' : error ? 'Kontrol verilemedi' : '';
+  socket.on('control-error', () => toast('Kontrol değiştirilemedi, tekrar dene'));
+  socket.on('room-state', (st) => { locked = !!st.locked; applyRoomState(); });
+  socket.on('room-closed', ({ reason }) => {
+    store.set('host.' + code, '');
+    showEnded({
+      timeout: 'Oturum süresi doldu.',
+      shutdown: 'Sunucu yeniden başlatıldı.',
+      'host-closed': 'Oda sahibi odayı kapattı.',
+      'host-left': 'Oda sahibi ayrıldığı için oda kapandı.',
+      empty: 'Odada kimse kalmadı.',
+    }[reason] || 'Oda kapatıldı.');
   });
-  socket.on('room-closed', ({ reason }) =>
-    showEnded(reason === 'timeout' ? 'Oturum süresi doldu.' : reason === 'shutdown' ? 'Sunucu yeniden başlatıldı.' : 'Oda kapatıldı.'));
 }
 
 function updateUsers(users = []) {
+  const mine = users.find((u) => u.id === myId);
+  if (mine) me = mine;
+  applyRoomState();
   $('userCount').textContent = `👥 ${users.length}`;
   $('peopleCount').textContent = `(${users.length})`;
   const ul = $('people');
@@ -212,14 +235,51 @@ function updateUsers(users = []) {
     icon.textContent = u.mobile ? '📱' : '💻';
     const who = document.createElement('span');
     who.className = 'who';
-    who.textContent = u.nick + (u.id === myId ? ' (sen)' : '');
+    who.textContent = (u.host ? '👑 ' : '') + u.nick + (u.id === myId ? ' (sen)' : '');
     const tag = document.createElement('span');
     tag.className = 'tag';
-    tag.textContent = u.control ? '🖱 kontrol' : 'izliyor';
+    tag.textContent = u.control ? '🖱 kontrol' : u.canControl ? (locked ? '🔒 kilitli' : 'kontrol bekliyor…') : 'izliyor';
     li.append(icon, who, tag);
+    // Oda sahibi: PC kullanıcılarına kontrol ver / geri al (telefondakiler sadece izler)
+    if (me.host && !u.host && !u.mobile) {
+      const b = document.createElement('button');
+      b.className = 'ctl' + (u.canControl ? ' revoke' : '');
+      b.textContent = u.canControl ? 'Geri al' : 'Kontrol ver';
+      b.onclick = () => socket?.emit('set-control', { userId: u.id, enabled: !u.canControl });
+      li.append(b);
+    }
     return li;
   }));
 }
+
+// ---------- Rol / kilit ----------
+function applyRoomState() {
+  document.body.classList.toggle('locked', locked);
+  $('lockBadge').hidden = !locked;
+  $('lockBtn').hidden = !me.canControl;
+  $('lockBtn').textContent = locked ? '🔒' : '🔓';
+  $('lockBtn').classList.toggle('on', locked);
+  $('lockBtn').title = locked ? 'Kilidi aç' : 'Ekranı kilitle: kimsenin fare/klavyesi geçmez';
+  $('closeRoomBtn').hidden = !me.host;
+  $('roleBadge').textContent = [
+    me.host ? '👑 Oda sahibi' : '',
+    me.control ? '🖱 Kontrol sende' : me.canControl ? (locked ? '' : 'Kontrol veriliyor…') : 'İzleyici',
+  ].filter(Boolean).join(' · ');
+  applyInputState();
+}
+// Kilitliyken ya da telefondayken bu tarayıcıdan sanal tarayıcıya hiçbir girdi gönderilmez
+function applyInputState() {
+  if (!hb) return;
+  try { hb.disableInput = isMobile || locked; } catch {}
+  hb.delegateKeyboard = !isMobile && !locked && document.activeElement !== chatInput;
+}
+$('lockBtn').onclick = () => {
+  socket?.emit('set-lock', { locked: !locked });
+  showUI();
+};
+$('closeRoomBtn').onclick = () => {
+  if (confirm('Oda herkes için kapanacak ve sanal tarayıcı silinecek. Emin misin?')) socket?.emit('close-room');
+};
 
 // ---------- Sohbet ----------
 let myId = null;
@@ -326,7 +386,7 @@ $('chatForm').addEventListener('submit', (e) => {
 // Sohbete yazarken tuşlar sanal tarayıcıya gitmesin
 const chatInput = $('chatInput');
 chatInput.addEventListener('focus', () => { if (hb) hb.delegateKeyboard = false; });
-chatInput.addEventListener('blur', () => { if (hb && !isMobile) hb.delegateKeyboard = true; });
+chatInput.addEventListener('blur', () => applyInputState());
 for (const ev of ['keydown', 'keyup', 'keypress']) chatInput.addEventListener(ev, (e) => {
   e.stopPropagation();
   if (ev === 'keydown' && e.key === 'Escape') closePanel();
@@ -365,8 +425,7 @@ async function startHyperbeam(embedUrl, attempt = 1) {
     });
     hbUserId = hb.userId;
     // Ek güvenlik: izleyicide girdi tamamen kapalı (SDK özelliği, desteklenmiyorsa yok sayılır)
-    if (isMobile) { try { hb.disableInput = true; } catch {} }
-    if (document.activeElement === chatInput) hb.delegateKeyboard = false;
+    applyInputState(); // telefonda / kilitliyken girdi kapalı
     setStatus(null);
     socket?.emit('hb-ready', { hbUserId });
     watchVideoElement();

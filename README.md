@@ -17,6 +17,13 @@ PC'den kontrol edilen paylaşılan bir sanal tarayıcıyı arkadaşlarınla birl
 - Oda, `default_roles: ["chrome_apis","resize"]` ile açılır (`control` yok): varsayılan olarak kimse kontrol edemez. `control_disable_default` **kullanılmaz**, çünkü sonradan `addRoles` ile verilen kontrolü eziyor (canlı API'de test edildi).
 - `admin_token` ve API key tarayıcıya **hiç gitmez**. Tarayıcıya sadece izlemek için gereken `embed_url` gider.
 
+### Oda sahibi, kontrol ve kilit
+- Odayı kuran **oda sahibi (👑)** olur. Kontrol başta sadece ondadır.
+- Oda sahibi **Kişiler** listesinden PC kullanıcılarına **Kontrol ver / Geri al** yapabilir. Telefondakiler her zaman sadece izler.
+- **🔒 Kilit:** Kontrol izni olan biri basınca kimsenin fare ve klavyesi sanal tarayıcıya geçmez, basan kişi dahil. Sunucu Hyperbeam'den `control` rolünü geri alır, sayfa da kendi tarafında girdiyi engeller. Tekrar basınca açılır.
+- **⏻ Odayı kapat:** Oda sahibine özel düğme. Oda herkes için kapanır, VM silinir.
+- Oda sahibi sayfayı ya da tarayıcıyı kapatırsa ve `HOST_GRACE_SECONDS` (45 sn) içinde geri dönmezse oda kapanır. Sayfa yenilemede oda sahipliği korunur.
+
 ### Dakika (kota) koruması
 1. Odada kimse kalmayınca `EMPTY_GRACE_SECONDS` (60 sn) sonra sunucu VM'i `DELETE` eder.
 2. Sunucu çökse bile Hyperbeam `timeout.offline` (120 sn): bağlı kimse yoksa VM kendiliğinden kapanır.
