@@ -2,6 +2,8 @@
 
 PC'den kontrol edilen paylaşılan bir sanal tarayıcıyı arkadaşlarınla birlikte izle. Telefondakiler sadece izler.
 
+**Canlı:** https://izleme-partisi.onrender.com (Render, Frankfurt, ücretsiz plan)
+
 - **Backend:** Node.js + Express + Socket.IO (`server/`). Hyperbeam API key sadece burada, `.env` içinde.
 - **Frontend:** Vite + sade JS + `@hyperbeam/web` (`client/`). PWA: ana ekrana eklenebilir.
 
