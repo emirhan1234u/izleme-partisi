@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: izleme-partisi
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: HYPERBEAM_API_KEY
+        sync: false
+      - key: CREATE_PIN
+        sync: false
+      - key: NODE_VERSION
+        value: "22"

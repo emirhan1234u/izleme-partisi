@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <title>İzleme Partisi</title>
+    <meta name="description" content="Arkadaşlarınla birlikte izle" />
+    <meta name="theme-color" content="#0b0b12" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="İzle" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <!-- Giriş -->
+    <main id="home" class="screen">
+      <div class="card">
+        <img src="/icons/icon.svg" alt="" class="logo" width="72" height="72" />
+        <h1>İzleme Partisi</h1>
+        <label class="field">
+          <span>Takma adın</span>
+          <input id="nick" maxlength="24" autocomplete="nickname" placeholder="ör. Emir" />
+        </label>
+        <label class="field">
+          <span>Sanal tarayıcının konumu</span>
+          <select id="region">
+            <option value="EU">🇪🇺 Avrupa (Türkiye'ye en yakın, en akıcı)</option>
+            <option value="NA">🇺🇸 Kuzey Amerika (ABD içerikleri)</option>
+            <option value="AS">🌏 Asya</option>
+          </select>
+        </label>
+        <label class="field" id="pinField" hidden>
+          <span>Oda oluşturma şifresi</span>
+          <input id="pin" type="password" autocomplete="off" />
+        </label>
+        <button id="createBtn" class="btn primary">Oda oluştur</button>
+        <div class="or"><span>veya</span></div>
+        <div class="join-row">
+          <input id="codeInput" placeholder="Oda kodu ya da link" autocapitalize="characters" autocomplete="off" />
+          <button id="joinBtn" class="btn">Katıl</button>
+        </div>
+        <button id="lastRoomBtn" class="btn ghost" hidden></button>
+        <p id="homeError" class="error" role="alert"></p>
+      </div>
+    </main>
+
+    <!-- Oda -->
+    <main id="room" class="screen" hidden>
+      <div id="stage">
+        <div id="hb"></div>
+        <!-- Mobilde videoya giden tüm dokunuşları yakalar: yanlışlıkla dokunmak hiçbir şey yapmaz -->
+        <div id="shield"></div>
+
+        <div id="topbar" class="ui">
+          <button id="leaveBtn" class="icon-btn" aria-label="Odadan çık">✕</button>
+          <div class="room-info">
+            <span class="room-code" id="roomCode"></span>
+            <button class="pill" id="userCount" aria-label="Odadakiler">👥 1</button>
+            <span class="pill" id="roleBadge"></span>
+          </div>
+          <button id="chatBtn" class="icon-btn" aria-label="Sohbet">💬<span id="unread" class="badge" hidden></span></button>
+          <button id="shareBtn" class="icon-btn" aria-label="Linki paylaş">🔗</button>
+        </div>
+
+        <div id="bottombar" class="ui">
+          <button id="muteBtn" class="icon-btn" aria-label="Sesi kapat/aç">🔊</button>
+          <input id="volume" type="range" min="0" max="100" step="1" aria-label="Ses seviyesi" />
+          <span class="spacer"></span>
+          <button id="iosFsBtn" class="icon-btn" aria-label="Video tam ekran (iOS)" hidden>📺</button>
+          <button id="fsBtn" class="icon-btn" aria-label="Tam ekran">⛶</button>
+        </div>
+
+        <!-- Panel kapalıyken gelen mesajlar kısa süre video üstünde görünür -->
+        <div id="bubbles" aria-live="polite"></div>
+
+        <!-- Sohbet + kişiler paneli -->
+        <aside id="panel" hidden>
+          <div class="panel-head">
+            <div class="tabs" role="tablist">
+              <button class="tab active" data-tab="chat" role="tab">Sohbet</button>
+              <button class="tab" data-tab="people" role="tab">Kişiler <span id="peopleCount"></span></button>
+            </div>
+            <button id="panelClose" class="icon-btn small" aria-label="Kapat">✕</button>
+          </div>
+          <div id="chatTab" class="tab-body">
+            <ul id="messages"></ul>
+            <form id="chatForm" autocomplete="off">
+              <input id="chatInput" maxlength="300" placeholder="Mesaj yaz…" enterkeyhint="send" />
+              <button class="btn primary" aria-label="Gönder">➤</button>
+            </form>
+          </div>
+          <div id="peopleTab" class="tab-body" hidden>
+            <ul id="people"></ul>
+          </div>
+        </aside>
+
+        <!-- Başlangıç: autoplay engeli için kullanıcı dokunuşu -->
+        <div id="start" class="overlay" hidden>
+          <div class="card small">
+            <h2 id="startTitle">Oda</h2>
+            <label class="field" id="startNickField" hidden>
+              <span>Takma adın</span>
+              <input id="startNick" maxlength="24" autocomplete="nickname" placeholder="ör. Emir" />
+            </label>
+            <button id="startBtn" class="btn primary big">▶ Dokun ve izlemeye başla</button>
+            <p id="iosHint" class="hint" hidden>
+              iPhone'da tam ekran için: Safari'de <b>Paylaş</b> → <b>Ana Ekrana Ekle</b>, sonra uygulamadan aç.
+            </p>
+            <p id="startError" class="error" role="alert"></p>
+          </div>
+        </div>
+
+        <!-- PC: oda oluşturunca paylaşım paneli -->
+        <div id="sharePanel" class="overlay" hidden>
+          <div class="card small">
+            <h2>Arkadaşlarını davet et</h2>
+            <div id="qr" class="qr"></div>
+            <p class="hint">Telefonun kamerasıyla okut ya da linki gönder</p>
+            <div class="link-box" id="shareLink"></div>
+            <div class="row">
+              <button id="copyBtn" class="btn primary">Linki kopyala</button>
+              <button id="shareCloseBtn" class="btn">Tamam</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="status" class="overlay soft" hidden><div class="spinner"></div><p id="statusText">Bağlanıyor…</p></div>
+
+        <div id="warn" class="overlay" hidden>
+          <div class="card small">
+            <h2>Hâlâ izliyor musun?</h2>
+            <p class="hint" id="warnText">Oturum birazdan kapanacak.</p>
+            <button id="warnBtn" class="btn primary big">Evet, buradayım</button>
+          </div>
+        </div>
+
+        <div id="ended" class="overlay" hidden>
+          <div class="card small">
+            <h2>Oda kapandı</h2>
+            <p class="hint" id="endedText"></p>
+            <button id="homeBtn" class="btn primary">Ana sayfa</button>
+          </div>
+        </div>
+
+        <div id="toast" role="status"></div>
+      </div>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
