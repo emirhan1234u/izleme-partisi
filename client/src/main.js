@@ -213,6 +213,10 @@ function connectSocket() {
   socket.on('chat', (m) => addMessage(m));
   socket.on('chat-error', toast);
   socket.on('sync', ({ jb }) => applyTarget(jb));
+  socket.on('host-key', ({ code: c, hostKey }) => {
+    store.set('host.' + c, hostKey || '');
+    toast(hostKey ? '👑 Artık odanın yöneticisisin' : 'Yöneticiliği devrettin');
+  });
   socket.on('control-error', () => toast('Kontrol değiştirilemedi, tekrar dene'));
   socket.on('room-state', (st) => { locked = !!st.locked; applyRoomState(); });
   socket.on('room-closed', ({ reason }) => {
@@ -220,8 +224,8 @@ function connectSocket() {
     showEnded({
       timeout: 'Oturum süresi doldu.',
       shutdown: 'Sunucu yeniden başlatıldı.',
-      'host-closed': 'Oda sahibi odayı kapattı.',
-      'host-left': 'Oda sahibi ayrıldığı için oda kapandı.',
+      'host-closed': 'Yönetici odayı kapattı.',
+      'host-left': 'Yönetici ayrıldığı için oda kapandı.',
       empty: 'Odada kimse kalmadı.',
     }[reason] || 'Oda kapatıldı.');
   });
@@ -247,13 +251,26 @@ function updateUsers(list = []) {
     tag.textContent = (u.control ? '🖱 kontrol' : u.canControl ? (locked ? '🔒 kilitli' : 'kontrol bekliyor…') : 'izliyor')
       + (u.ms != null ? ` · ⏱ ${u.ms} ms` : '');
     li.append(icon, who, tag);
-    // Oda sahibi: PC kullanıcılarına kontrol ver / geri al (telefondakiler sadece izler)
-    if (me.host && !u.host && !u.mobile) {
-      const b = document.createElement('button');
-      b.className = 'ctl' + (u.canControl ? ' revoke' : '');
-      b.textContent = u.canControl ? 'Geri al' : 'Kontrol ver';
-      b.onclick = () => socket?.emit('set-control', { userId: u.id, enabled: !u.canControl });
-      li.append(b);
+    // Yönetici: PC kullanıcılarına kontrol ver / geri al (telefondakiler sadece izler), yöneticiliği devret
+    if (me.host && !u.host) {
+      const acts = document.createElement('span');
+      acts.className = 'acts';
+      if (!u.mobile) {
+        const b = document.createElement('button');
+        b.className = 'ctl' + (u.canControl ? ' revoke' : '');
+        b.textContent = u.canControl ? 'Geri al' : 'Kontrol ver';
+        b.onclick = () => socket?.emit('set-control', { userId: u.id, enabled: !u.canControl });
+        acts.append(b);
+      }
+      const t = document.createElement('button');
+      t.className = 'ctl crown';
+      t.textContent = '👑 Yönetici yap';
+      t.onclick = () => {
+        if (confirm(`Yöneticiliği ${u.nick} kişisine devretmek istiyor musun? Odayı kapatma ve kontrol verme yetkisi ona geçer.`))
+          socket?.emit('transfer-host', { userId: u.id });
+      };
+      acts.append(t);
+      li.append(acts);
     }
     return li;
   }));
@@ -295,12 +312,13 @@ function placeCursor(userId, nick, x, y) {
   }
   el.lastChild.textContent = nick;
   // Video, kutunun içinde 16:9 ortalanmış (contain): gerçek video alanını hesapla
-  const box = $('hb').getBoundingClientRect();
-  const stage = $('stage').getBoundingClientRect();
+  // Döndürülmüş (rotated) görünümde de doğru olsun diye ekran değil yerleşim ölçüleri kullanılır
+  const box = $('hb');
+  const bw = box.clientWidth, bh = box.clientHeight;
   const vw = hb?.width || 1280, vh = hb?.height || 720;
-  const sc = Math.min(box.width / vw, box.height / vh);
-  const left = box.left - stage.left + (box.width - vw * sc) / 2 + x * vw * sc;
-  const top = box.top - stage.top + (box.height - vh * sc) / 2 + y * vh * sc;
+  const sc = Math.min(bw / vw, bh / vh);
+  const left = box.offsetLeft + (bw - vw * sc) / 2 + x * vw * sc;
+  const top = box.offsetTop + (bh - vh * sc) / 2 + y * vh * sc;
   el.style.transform = `translate(${left}px, ${top}px)`;
   el.classList.remove('idle');
   clearTimeout(el.idleTimer);
@@ -317,7 +335,7 @@ function applyRoomState() {
   $('lockBtn').title = locked ? 'Kilidi aç' : 'Film modu: ekranı kilitle (kimsenin fare/klavyesi geçmez) ve herkesi aynı ana senkronla';
   $('closeRoomBtn').hidden = !me.host;
   $('roleBadge').textContent = [
-    me.host ? '👑 Oda sahibi' : '',
+    me.host ? '👑 Yönetici' : '',
     me.control ? '🖱 Kontrol sende' : me.canControl ? (locked ? '' : 'Kontrol veriliyor…') : 'İzleyici',
   ].filter(Boolean).join(' · ');
   applyInputState();
@@ -507,22 +525,26 @@ async function startHyperbeam(embedUrl, attempt = 1) {
 
 $('warnBtn').onclick = () => { hb?.ping(); $('warn').hidden = true; toast('Süre sıfırlandı'); };
 
-// iOS: Hyperbeam'in <video> elemanı yerel tam ekranı destekliyorsa düğmeyi göster
+// iOS: Hyperbeam'in <video> elemanı (shadow DOM içinde) yerel tam ekranı destekliyorsa düğmeyi göster.
+// Bu, iPhone'daki tek gerçek tam ekran: Safari çubukları tamamen kaybolur (sohbet bu modda görünmez).
+const hbVideo = () => $('hb').shadowRoot?.querySelector('video') || $('hb').querySelector('video');
 function watchVideoElement() {
   if (!isIOS || fsSupported) return;
+  let tries = 0;
   const check = () => {
-    const v = $('hb').querySelector('video');
-    if (v && typeof v.webkitEnterFullscreen === 'function') { $('iosFsBtn').hidden = false; return true; }
-    return false;
+    const v = hbVideo();
+    if (v && typeof v.webkitEnterFullscreen === 'function') {
+      $('iosFsBtn').hidden = false;
+      v.addEventListener('webkitendfullscreen', () => v.play().catch(() => {})); // çıkınca durmasın
+      return;
+    }
+    if (++tries < 40) setTimeout(check, 500);
   };
-  if (!check()) {
-    const mo = new MutationObserver(() => check() && mo.disconnect());
-    mo.observe($('hb'), { childList: true, subtree: true });
-  }
+  check();
 }
 $('iosFsBtn').onclick = () => {
-  const v = $('hb').querySelector('video');
-  try { v?.webkitEnterFullscreen(); } catch { toast('Bu cihazda desteklenmiyor'); }
+  const v = hbVideo();
+  try { v.setAttribute('playsinline', ''); v.webkitEnterFullscreen(); } catch { toast('Bu cihazda desteklenmiyor'); }
 };
 
 function setStatus(text) {
@@ -631,27 +653,43 @@ $('muteBtn').onclick = () => {
 };
 
 // ---------- Tam ekran ----------
+// Android/PC: gerçek Fullscreen API + yatay kilit.
+// iPhone: Safari sayfayı tam ekran yapamaz ve yönü kilitleyemez. Sayfa olabildiğince kaplanır
+// (pseudo-fs) ve telefon hâlâ dik duruyorsa (dikey kilit açıksa da) görüntü CSS ile 90° çevrilir
+// (rotated). Telefon gerçekten yan çevrilince bu çevirme kendiliğinden kalkar.
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+const portraitMq = matchMedia('(orientation: portrait)');
 const isFullscreen = () => !!fsElement() || document.body.classList.contains('pseudo-fs');
+
+function setRotated(on) {
+  document.body.classList.toggle('rotated', on);
+}
 
 async function enterFullscreen({ landscape = false } = {}) {
   const el = $('stage');
+  let native = false;
   if (fsSupported) {
     try {
       if (el.requestFullscreen) await el.requestFullscreen({ navigationUI: 'hide' });
-      else el.webkitRequestFullscreen?.();
-      if (landscape || isMobile) await screen.orientation?.lock?.('landscape').catch(() => {});
-    } catch {
-      document.body.classList.add('pseudo-fs'); // izin verilmediyse (ör. dokunuş yok) CSS ile kapla
-    }
-  } else {
-    document.body.classList.add('pseudo-fs');
+      else await el.webkitRequestFullscreen?.();
+      native = !!fsElement();
+    } catch {}
+    if (native && (landscape || isMobile)) await screen.orientation?.lock?.('landscape').catch(() => {});
+  }
+  if (!native) {
+    document.body.classList.add('pseudo-fs'); // izin yoksa / iPhone: CSS ile kapla
     window.scrollTo(0, 1);
   }
   updateFsIcon();
+  if (isMobile) {
+    // Yön kilidi çalıştıysa ekran birazdan döner; dönmediyse görüntüyü biz çeviririz
+    await new Promise((r) => setTimeout(r, 400));
+    if (portraitMq.matches && isFullscreen()) setRotated(true);
+  }
 }
 function exitFullscreen() {
   document.body.classList.remove('pseudo-fs');
+  setRotated(false);
   try { screen.orientation?.unlock?.(); } catch {}
   if (fsElement()) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
   updateFsIcon();
@@ -659,19 +697,24 @@ function exitFullscreen() {
 function updateFsIcon() {
   $('fsBtn').textContent = isFullscreen() ? '🗗' : '⛶';
 }
-$('fsBtn').onclick = () => { isFullscreen() ? exitFullscreen() : enterFullscreen(); showUI(); };
-document.addEventListener('fullscreenchange', updateFsIcon);
+$('fsBtn').onclick = () => { isFullscreen() ? exitFullscreen() : enterFullscreen({ landscape: true }); showUI(); };
+document.addEventListener('fullscreenchange', () => {
+  // Kullanıcı tarayıcının kendi "tam ekrandan çık"ını kullandıysa çevirmeyi de kaldır
+  if (!fsElement() && !document.body.classList.contains('pseudo-fs')) setRotated(false);
+  updateFsIcon();
+});
 document.addEventListener('webkitfullscreenchange', updateFsIcon);
 
 // Telefon yan çevrilince otomatik tam ekran; dik çevrilince otomatik moddan çık
 let autoFs = false;
-const landscapeMq = matchMedia('(orientation: landscape)');
-landscapeMq.addEventListener?.('change', async (e) => {
+portraitMq.addEventListener?.('change', async (e) => {
+  const landscapeNow = !e.matches;
+  if (landscapeNow) setRotated(false); // gerçekten döndü: CSS çevirmeye gerek yok
   if (!isMobile || !started || ended) return;
-  if (e.matches && !isFullscreen()) {
+  if (landscapeNow && !isFullscreen()) {
     autoFs = true;
     await enterFullscreen(); // tarayıcı izin vermezse pseudo-fs'e düşer
-  } else if (!e.matches && autoFs) {
+  } else if (!landscapeNow && autoFs) {
     autoFs = false;
     exitFullscreen();
   }

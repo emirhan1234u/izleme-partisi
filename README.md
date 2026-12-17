@@ -17,12 +17,14 @@ PC'den kontrol edilen paylaşılan bir sanal tarayıcıyı arkadaşlarınla birl
 - Oda, `default_roles: ["chrome_apis","resize"]` ile açılır (`control` yok): varsayılan olarak kimse kontrol edemez. `control_disable_default` **kullanılmaz**, çünkü sonradan `addRoles` ile verilen kontrolü eziyor (canlı API'de test edildi).
 - `admin_token` ve API key tarayıcıya **hiç gitmez**. Tarayıcıya sadece izlemek için gereken `embed_url` gider.
 
-### Oda sahibi, kontrol ve kilit
-- Odayı kuran **oda sahibi (👑)** olur. Kontrol başta sadece ondadır.
-- Oda sahibi **Kişiler** listesinden PC kullanıcılarına **Kontrol ver / Geri al** yapabilir. Telefondakiler her zaman sadece izler.
+### Yönetici, kontrol ve kilit
+- Odayı kuran **yönetici (👑)** olur. Kontrol başta sadece ondadır.
+- Yönetici, **Kişiler** listesinden **👑 Yönetici yap** ile yöneticiliği başkasına devredebilir. Eski anahtar geçersiz olur, yenisi sadece yeni yöneticinin tarayıcısına gider.
+- Yönetici **Kişiler** listesinden PC kullanıcılarına **Kontrol ver / Geri al** yapabilir. Telefondakiler her zaman sadece izler.
 - **🔒 Kilit:** Kontrol izni olan biri basınca kimsenin fare ve klavyesi sanal tarayıcıya geçmez, basan kişi dahil. Sunucu Hyperbeam'den `control` rolünü geri alır, sayfa da kendi tarafında girdiyi engeller. Tekrar basınca açılır.
-- **⏻ Odayı kapat:** Oda sahibine özel düğme. Oda herkes için kapanır, VM silinir.
-- Oda sahibi sayfayı ya da tarayıcıyı kapatırsa ve `HOST_GRACE_SECONDS` (45 sn) içinde geri dönmezse oda kapanır. Sayfa yenilemede oda sahipliği korunur.
+- **⏻ Odayı kapat:** Sadece yöneticide görünür; sunucu da başkasından gelen isteği reddeder. Oda herkes için kapanır, VM silinir.
+- Yönetici sayfayı ya da tarayıcıyı kapatırsa ve `HOST_GRACE_SECONDS` (45 sn) içinde geri dönmezse oda kapanır. Sayfa yenilemede yöneticilik korunur.
+- Oda oluşturma şifresine IP başına 10 dakikada en fazla 5 yanlış deneme yapılabilir.
 
 ### Gecikme ve senkron optimizasyonları
 - **İzleyiciler aynı anı görür:** Her tarayıcı 2 sn'de bir gecikmesini ölçer: WebRTC `getStats` ile RTT/2 ve `jitterBufferMinimumDelay`. Sunucu senkron grubundaki en yavaş kişiyi bulur, diğerlerine WebRTC `jitterBufferTarget` ile ek tampon verdirir. Testte 600 ms'lik bağlantı farkı ~15 ms'ye indi.
@@ -45,7 +47,7 @@ Kullanımını Hyperbeam panelinden ya da `GET /v0/vm/usage` ile takip edebilirs
 - Linke dokun → **"Dokun ve izlemeye başla"**. Bu dokunuşla birlikte ses açılır, tam ekran olunur, yatay moda geçilir ve ekran kilidi kapanır.
 - Telefonu yan çevirince otomatik tam ekran olur. Tarayıcı izin vermezse video yine sayfayı kaplar.
 - Kontroller 3,5 sn sonra gizlenir. Ekrana dokununca geri gelir.
-- **iPhone:** Safari, Fullscreen API'yi sadece `<video>` için destekliyor. En iyi deneyim için Safari'de **Paylaş → Ana Ekrana Ekle**, sonra uygulamayı ana ekrandan aç. Böylece adres çubuğu olmadan tam ekran açılır. Ayrıca 📺 düğmesi iOS'un kendi video tam ekranını dener.
+- **iPhone:** Safari sayfayı tam ekran yapamıyor ve yönü kilitleyemiyor. Telefon dik dururken (dikey kilit açık olsa bile) ⛶ ya da başlangıç dokunuşu görüntüyü CSS ile 90° çevirip tüm ekrana yayar; telefon gerçekten yan çevrilince bu çevirme kendiliğinden kalkar. 📺 düğmesi iOS'un kendi video tam ekranını açar (Safari çubukları tamamen kaybolur, sohbet görünmez). Safari, Fullscreen API'yi sadece `<video>` için destekliyor. En iyi deneyim için Safari'de **Paylaş → Ana Ekrana Ekle**, sonra uygulamayı ana ekrandan aç. Böylece adres çubuğu olmadan tam ekran açılır. Ayrıca 📺 düğmesi iOS'un kendi video tam ekranını dener.
 
 ## Masaüstü uygulaması (Steam Deck / Linux)
 

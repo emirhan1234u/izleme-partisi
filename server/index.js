@@ -133,8 +133,22 @@ async function closeRoom(room, reason) {
 
 app.get('/api/config', (_req, res) => res.json({ pinRequired: !!CREATE_PIN }));
 
+// Kısa şifreyi deneme-yanılmaya karşı koru: IP başına 10 dk'da 5 yanlış deneme
+const pinFails = new Map(); // ip → { n, until }
+setInterval(() => { const now = Date.now(); for (const [ip, f] of pinFails) if (f.until < now) pinFails.delete(ip); }, 60000).unref();
+
 app.post('/api/rooms', async (req, res) => {
-  if (CREATE_PIN && req.body?.pin !== CREATE_PIN) return res.status(403).json({ error: 'Oda oluşturma şifresi yanlış.' });
+  if (CREATE_PIN) {
+    const f = pinFails.get(req.ip);
+    if (f && f.n >= 5 && f.until > Date.now())
+      return res.status(429).json({ error: 'Çok fazla yanlış şifre denemesi. 10 dakika sonra tekrar dene.' });
+    if (String(req.body?.pin ?? '') !== CREATE_PIN) {
+      const cur = f && f.until > Date.now() ? f : { n: 0 };
+      pinFails.set(req.ip, { n: cur.n + 1, until: Date.now() + 10 * 60 * 1000 });
+      return res.status(403).json({ error: 'Oda oluşturma şifresi yanlış.' });
+    }
+    pinFails.delete(req.ip);
+  }
   if (rooms.size >= MAX_ROOMS)
     return res.status(429).json({ error: `Şu an en fazla ${MAX_ROOMS} oda açık olabilir. Biri kapanınca tekrar dene.` });
   try {
@@ -211,7 +225,7 @@ io.on('connection', (socket) => {
     if (user.host && room.hostGoneTimer) {
       clearTimeout(room.hostGoneTimer);
       room.hostGoneTimer = null;
-      systemMsg(room, 'Oda sahibi geri döndü');
+      systemMsg(room, 'Yönetici geri döndü');
     }
     socket.join(room.code);
     // embed_url izlemek için zorunlu; admin_token, hostKey ve API key asla gönderilmez.
@@ -220,7 +234,7 @@ io.on('connection', (socket) => {
       users: userList(room), history: room.history, locked: room.locked,
     });
     broadcastUsers(room);
-    if (!rejoin) systemMsg(room, `${user.nick} katıldı${user.host ? ' (oda sahibi)' : ''}`);
+    if (!rejoin) systemMsg(room, `${user.nick} katıldı${user.host ? ' (yönetici)' : ''}`);
   });
 
   // İstemci Hyperbeam'e bağlanınca kendi Hyperbeam userId'sini bildirir.
@@ -239,7 +253,7 @@ io.on('connection', (socket) => {
     user.lat = { oneWay: Math.min(oneWay, 5000), nat: Math.max(nat, oneWay), at: Date.now() };
   });
 
-  // Oda sahibi: bir PC kullanıcısına kontrol ver / geri al
+  // Yönetici: bir PC kullanıcısına kontrol ver / geri al
   socket.on('set-control', ({ userId, enabled } = {}) => {
     if (!isHost()) return;
     const target = room.users.get(userId);
@@ -263,7 +277,31 @@ io.on('connection', (socket) => {
     syncAll(room);
   });
 
-  // Oda sahibi: odayı herkes için kapat
+  // Yönetici: yöneticiliği başka birine devret. Eski anahtar geçersiz olur, yenisi sadece yeni yöneticiye gider.
+  socket.on('transfer-host', ({ userId } = {}) => {
+    if (!isHost()) return;
+    const target = room.users.get(userId);
+    if (!target || target.clientId === user.clientId) return;
+    room.hostKey = randomBytes(18).toString('base64url');
+    for (const u of room.users.values()) {
+      if (u.clientId === user.clientId) {
+        u.host = false;
+        io.to(u.id).emit('host-key', { code: room.code, hostKey: null });
+      }
+      if (u.clientId === target.clientId) {
+        u.host = true;
+        io.to(u.id).emit('host-key', { code: room.code, hostKey: room.hostKey });
+      }
+    }
+    room.grants.add(user.clientId); // eski yönetici PC'deyse kontrol izni sürsün
+    clearTimeout(room.hostGoneTimer);
+    room.hostGoneTimer = null;
+    systemMsg(room, `👑 ${user.nick}, yöneticiliği ${target.nick} kişisine devretti`);
+    syncAll(room);
+    broadcastUsers(room);
+  });
+
+  // Yönetici: odayı herkes için kapat (sadece yönetici)
   socket.on('close-room', () => {
     if (isHost()) closeRoom(room, 'host-closed');
   });
@@ -305,7 +343,7 @@ io.on('connection', (socket) => {
     }, 8000);
     // Oda sahibi gittiyse (sekme/tarayıcı kapandı) ve geri dönmezse oda kapanır
     if (user.host && ![...r.users.values()].some((u) => u.host) && !r.hostGoneTimer) {
-      systemMsg(r, `Oda sahibi ayrıldı. ${HOST_GRACE_MS / 1000} sn içinde dönmezse oda kapanacak.`);
+      systemMsg(r, `Yönetici ayrıldı. ${HOST_GRACE_MS / 1000} sn içinde dönmezse oda kapanacak.`);
       r.hostGoneTimer = setTimeout(() => {
         r.hostGoneTimer = null;
         if (![...r.users.values()].some((u) => u.host)) closeRoom(r, 'host-left');

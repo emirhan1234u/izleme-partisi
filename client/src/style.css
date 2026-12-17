@@ -231,3 +231,15 @@ body:not(.viewer).panel-open #hb { right: min(400px, 100%); }
 .rcursor span { margin-top: 16px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700;
   padding: 2px 7px; border-radius: 8px; white-space: nowrap; }
 .rcursor.idle { opacity: 0; }
+
+/* ---------- iPhone vb.: telefon dik dururken görüntüyü 90° çevir ---------- */
+body.rotated #room { inset: auto; top: 0; left: 100vw; width: 100dvh; height: 100vw; min-height: 0;
+  transform-origin: 0 0; transform: rotate(90deg); }
+body.rotated #panel { top: 0; bottom: 0; height: auto; width: min(320px, 45%); border-radius: 0;
+  border-top: 0; border-left: 1px solid rgba(255,255,255,.08); }
+body.rotated.viewer.panel-open #hb { bottom: 0; right: min(320px, 45%); }
+body.rotated #messages li, body.rotated #messages .nick, body.rotated .bubble { font-size: 16px; }
+
+#people li { flex-wrap: wrap; }
+#people .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+#people .ctl.crown { background: #6b4f00; }
