@@ -1,3 +1,5 @@
+// sync.js ilk yüklenmeli: SDK'dan önce RTCPeerConnection'ı yakalar
+import { measure, applyTarget, resetSync, currentTarget } from './sync.js';
 import Hyperbeam from '@hyperbeam/web';
 import { io } from 'socket.io-client';
 import QRCode from 'qrcode';
@@ -118,6 +120,8 @@ let hbUserId = null;
 let started = false;
 let ended = false;
 let joinedOnce = false;
+let users = [];
+let syncTimer = null;
 let me = { host: false, canControl: false, control: false };
 let locked = false;
 
@@ -208,6 +212,7 @@ function connectSocket() {
   socket.on('users', updateUsers);
   socket.on('chat', (m) => addMessage(m));
   socket.on('chat-error', toast);
+  socket.on('sync', ({ jb }) => applyTarget(jb));
   socket.on('control-error', () => toast('Kontrol değiştirilemedi, tekrar dene'));
   socket.on('room-state', (st) => { locked = !!st.locked; applyRoomState(); });
   socket.on('room-closed', ({ reason }) => {
@@ -222,7 +227,8 @@ function connectSocket() {
   });
 }
 
-function updateUsers(users = []) {
+function updateUsers(list = []) {
+  users = list;
   const mine = users.find((u) => u.id === myId);
   if (mine) me = mine;
   applyRoomState();
@@ -238,7 +244,8 @@ function updateUsers(users = []) {
     who.textContent = (u.host ? '👑 ' : '') + u.nick + (u.id === myId ? ' (sen)' : '');
     const tag = document.createElement('span');
     tag.className = 'tag';
-    tag.textContent = u.control ? '🖱 kontrol' : u.canControl ? (locked ? '🔒 kilitli' : 'kontrol bekliyor…') : 'izliyor';
+    tag.textContent = (u.control ? '🖱 kontrol' : u.canControl ? (locked ? '🔒 kilitli' : 'kontrol bekliyor…') : 'izliyor')
+      + (u.ms != null ? ` · ⏱ ${u.ms} ms` : '');
     li.append(icon, who, tag);
     // Oda sahibi: PC kullanıcılarına kontrol ver / geri al (telefondakiler sadece izler)
     if (me.host && !u.host && !u.mobile) {
@@ -252,6 +259,54 @@ function updateUsers(users = []) {
   }));
 }
 
+// ---------- Yayın senkronu ----------
+function startSyncLoop() {
+  clearInterval(syncTimer);
+  syncTimer = setInterval(async () => {
+    if (!socket?.connected || !hb) return;
+    try {
+      const m = await measure();
+      if (m) socket.emit('latency', m);
+    } catch {}
+  }, 2000);
+}
+
+// ---------- Diğer kişilerin imleci ----------
+// Sanal makinedeki imleç kapalı (hide_cursor): kontrol eden kendi gerçek imlecini görür,
+// diğerleri burada çizilen imleci. Konum verisi ayrı kanaldan videodan önce gelir, bu yüzden
+// görüntüyle aynı anda görünsün diye eklenen tampon kadar geciktirilir.
+const cursorEls = new Map();
+function drawCursor({ x, y, userId }) {
+  if (userId === hbUserId) return;
+  const owner = users.find((u) => u.hb === userId);
+  if (!owner || !owner.control) return;
+  const delay = currentTarget();
+  const run = () => placeCursor(userId, owner.nick, x, y);
+  delay > 20 ? setTimeout(run, delay) : run();
+}
+function placeCursor(userId, nick, x, y) {
+  let el = cursorEls.get(userId);
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'rcursor';
+    el.innerHTML = '<svg width="22" height="22" viewBox="0 0 22 22"><path d="M2 1 L2 18 L7 13.5 L10.5 21 L13.5 19.6 L10 12.3 L17 12.3 Z" fill="#fff" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></svg><span></span>';
+    $('cursors').append(el);
+    cursorEls.set(userId, el);
+  }
+  el.lastChild.textContent = nick;
+  // Video, kutunun içinde 16:9 ortalanmış (contain): gerçek video alanını hesapla
+  const box = $('hb').getBoundingClientRect();
+  const stage = $('stage').getBoundingClientRect();
+  const vw = hb?.width || 1280, vh = hb?.height || 720;
+  const sc = Math.min(box.width / vw, box.height / vh);
+  const left = box.left - stage.left + (box.width - vw * sc) / 2 + x * vw * sc;
+  const top = box.top - stage.top + (box.height - vh * sc) / 2 + y * vh * sc;
+  el.style.transform = `translate(${left}px, ${top}px)`;
+  el.classList.remove('idle');
+  clearTimeout(el.idleTimer);
+  el.idleTimer = setTimeout(() => el.classList.add('idle'), 4000);
+}
+
 // ---------- Rol / kilit ----------
 function applyRoomState() {
   document.body.classList.toggle('locked', locked);
@@ -259,7 +314,7 @@ function applyRoomState() {
   $('lockBtn').hidden = !me.canControl;
   $('lockBtn').textContent = locked ? '🔒' : '🔓';
   $('lockBtn').classList.toggle('on', locked);
-  $('lockBtn').title = locked ? 'Kilidi aç' : 'Ekranı kilitle: kimsenin fare/klavyesi geçmez';
+  $('lockBtn').title = locked ? 'Kilidi aç' : 'Film modu: ekranı kilitle (kimsenin fare/klavyesi geçmez) ve herkesi aynı ana senkronla';
   $('closeRoomBtn').hidden = !me.host;
   $('roleBadge').textContent = [
     me.host ? '👑 Oda sahibi' : '',
@@ -413,6 +468,7 @@ async function startHyperbeam(embedUrl, attempt = 1) {
           : type === 'absolute' ? 'Oturumun azami süresi doldu.'
           : type === 'kick' ? 'Odadan çıkarıldın.' : 'Oturum kapandı.');
       },
+      onCursor: drawCursor,
       onCloseWarning({ type, deadline }) {
         if (!deadline) { $('warn').hidden = true; return; }
         if (type === 'absolute') {
@@ -424,6 +480,7 @@ async function startHyperbeam(embedUrl, attempt = 1) {
       },
     });
     hbUserId = hb.userId;
+    startSyncLoop();
     // Ek güvenlik: izleyicide girdi tamamen kapalı (SDK özelliği, desteklenmiyorsa yok sayılır)
     applyInputState(); // telefonda / kilitliyken girdi kapalı
     setStatus(null);
@@ -492,6 +549,11 @@ $('homeBtn').onclick = () => {
 };
 
 function teardown() {
+  clearInterval(syncTimer);
+  syncTimer = null;
+  resetSync();
+  $('cursors').replaceChildren();
+  cursorEls.clear();
   try { hb?.destroy(); } catch {}
   hb = null;
   hbUserId = null;

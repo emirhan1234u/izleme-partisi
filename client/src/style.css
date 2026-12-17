@@ -223,3 +223,11 @@ body:not(.viewer).panel-open #hb { right: min(400px, 100%); }
   #messages li, #messages .nick, .bubble { font-size: 16px; }
   #chatForm input { font-size: 16px; padding: 10px 12px; }
 }
+
+/* ---------- Diğer kişilerin imleci ---------- */
+#cursors { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
+.rcursor { position: absolute; left: 0; top: 0; display: flex; align-items: flex-start; gap: 2px;
+  transition: transform 60ms linear, opacity .4s; will-change: transform; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+.rcursor span { margin-top: 16px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700;
+  padding: 2px 7px; border-radius: 8px; white-space: nowrap; }
+.rcursor.idle { opacity: 0; }

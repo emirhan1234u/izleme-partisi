@@ -45,6 +45,8 @@ const wantsControl = (room, u) => canControl(room, u) && !room.locked && !!u.hbU
 const userList = (room) =>
   [...room.users.values()].map((u) => ({
     id: u.id, nick: u.nick, mobile: u.mobile, host: u.host, canControl: canControl(room, u), control: u.controlActive,
+    hb: u.hbUserId, // imleç etiketini kişiyle eşleştirmek için
+    ms: u.lat ? Math.round(Math.max(u.lat.nat, u.lat.oneWay + (u.jb || 0))) : null, // yaklaşık ekran gecikmesi
   }));
 const broadcastUsers = (room) => io.to(room.code).emit('users', userList(room));
 const broadcastState = (room) => io.to(room.code).emit('room-state', { locked: room.locked });
@@ -67,6 +69,32 @@ function syncControl(room, u) {
   });
   return u.queue;
 }
+// ---------- Yayın senkronu ----------
+// Her istemci doğal gecikmesini (ağ tek yön + tamponun ihtiyaç duyduğu en az süre) bildirir.
+// Senkron grubundakiler (izleyiciler; kilitliyken herkes) en yavaşın gecikmesine eşitlenir:
+// hızlı olanlara WebRTC jitterBufferTarget ile ek tampon verilir.
+const SYNC_MAX_MS = 3000; // birinin bağlantısı çok kötüyse herkesi en fazla bu kadar beklet
+const VIEWER_FLOOR_MS = 120; // izleyicide küçük bir pürüzsüzlük payı
+function syncRoom(room) {
+  const now = Date.now();
+  const fresh = [...room.users.values()].filter((u) => u.lat && now - u.lat.at < 8000);
+  const inGroup = (u) => room.locked || !u.controlActive;
+  const group = fresh.filter(inGroup);
+  if (group.length === 0) return;
+  const target = Math.min(SYNC_MAX_MS, Math.max(...group.map((u) => u.lat.nat), VIEWER_FLOOR_MS));
+  room.syncTarget = target;
+  for (const u of fresh) {
+    const jb = inGroup(u) ? Math.max(0, Math.round(target - u.lat.oneWay)) : 0;
+    if (u.jb === undefined || Math.abs(u.jb - jb) > 25) {
+      u.jb = jb;
+      io.to(u.id).emit('sync', { jb, target });
+    }
+  }
+}
+setInterval(() => { for (const r of rooms.values()) if (!r.closing) syncRoom(r); }, 2000).unref();
+// Kişiler listesindeki gecikme bilgisi için ara sıra yayınla
+setInterval(() => { for (const r of rooms.values()) if (!r.closing && r.users.size) broadcastUsers(r); }, 6000).unref();
+
 const syncAll = (room) => Promise.all([...room.users.values()].map((u) => syncControl(room, u)));
 
 function pushMessage(room, msg) {
@@ -203,6 +231,14 @@ io.on('connection', (socket) => {
     syncControl(room, user);
   });
 
+  // İstemcinin ölçtüğü gecikme (ms): oneWay = RTT/2, nat = oneWay + tamponun en az ihtiyacı
+  socket.on('latency', ({ oneWay, nat } = {}) => {
+    if (!room || !user) return;
+    oneWay = Number(oneWay); nat = Number(nat);
+    if (!Number.isFinite(oneWay) || !Number.isFinite(nat) || oneWay < 0 || nat < 0 || nat > 20000) return;
+    user.lat = { oneWay: Math.min(oneWay, 5000), nat: Math.max(nat, oneWay), at: Date.now() };
+  });
+
   // Oda sahibi: bir PC kullanıcısına kontrol ver / geri al
   socket.on('set-control', ({ userId, enabled } = {}) => {
     if (!isHost()) return;
@@ -223,7 +259,7 @@ io.on('connection', (socket) => {
     if (room.locked === locked) return;
     room.locked = locked;
     broadcastState(room);
-    systemMsg(room, `${user.nick} ekranı ${locked ? 'kilitledi 🔒' : 'açtı 🔓'}`);
+    systemMsg(room, `${user.nick} ekranı ${locked ? 'kilitledi 🔒 (film modu: herkes senkron)' : 'açtı 🔓'}`);
     syncAll(room);
   });
 

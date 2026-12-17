@@ -43,7 +43,11 @@ export function createVM({ region } = {}) {
       // Kimse varsayılan olarak kontrol edemez; PC kullanıcılarına sunucu addRoles ile "control" verir.
       // DİKKAT: control_disable_default (eski izin sistemi) KULLANMA: addRoles ile verilen "control"
       // rolünü eziyor (canlı API'de test edildi: rol 200 dönüyor ama girdi yine yok sayılıyor).
-      default_roles: ['chrome_apis', 'resize'],
+      // cursor_data: izleyiciler kontrol edenin imlecini ayrı (hızlı) kanaldan alır ve kendileri çizer
+      default_roles: ['chrome_apis', 'resize', 'cursor_data'],
+      // Sanal makinedeki imleç video ile geldiği için gecikmeli görünür; gizlenir, yerine
+      // kontrol eden kendi gerçek imlecini, izleyiciler de çizilen imleci görür.
+      hide_cursor: true,
       width: 1280,
       height: 720,
       fps: num(process.env.HB_FPS, 30),

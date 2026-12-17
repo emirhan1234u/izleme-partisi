@@ -24,6 +24,14 @@ PC'den kontrol edilen paylaşılan bir sanal tarayıcıyı arkadaşlarınla birl
 - **⏻ Odayı kapat:** Oda sahibine özel düğme. Oda herkes için kapanır, VM silinir.
 - Oda sahibi sayfayı ya da tarayıcıyı kapatırsa ve `HOST_GRACE_SECONDS` (45 sn) içinde geri dönmezse oda kapanır. Sayfa yenilemede oda sahipliği korunur.
 
+### Gecikme ve senkron optimizasyonları
+- **İzleyiciler aynı anı görür:** Her tarayıcı 2 sn'de bir gecikmesini ölçer: WebRTC `getStats` ile RTT/2 ve `jitterBufferMinimumDelay`. Sunucu senkron grubundaki en yavaş kişiyi bulur, diğerlerine WebRTC `jitterBufferTarget` ile ek tampon verdirir. Testte 600 ms'lik bağlantı farkı ~15 ms'ye indi.
+- **Senkron grubu:** Kontrolü olmayan herkes. Kontrol eden kişi, fare ve klavyesi gecikmesin diye hızlı kalır. **🔒 Kilit (film modu)** açıkken kontrol eden de gruba girer.
+- En kötü bağlantı herkesi en fazla 3 sn bekletebilir (`SYNC_MAX_MS`). İzleyicilerde akıcılık için en az 120 ms tampon bırakılır.
+- **İmleç:** Sanal makinenin imleci (`hide_cursor`) kapalı, çünkü görüntüyle birlikte geldiği için gecikmeli görünüyordu. Kontrol eden kendi gerçek imlecini anında görür. Diğerleri kontrol edenin imlecini isim etiketiyle görür (`cursor_data` rolü + `onCursor`). Bu imleç de görüntüyle aynı anda görünsün diye tampon kadar geciktirilir.
+- Kişiler listesinde herkesin yaklaşık ekran gecikmesi (⏱ ms) görünür.
+- `jitterBufferTarget` desteklemeyen tarayıcılar (bazı Safari sürümleri) kendilerini geciktiremez. Yine de gecikmelerini bildirirler, diğerleri onlara göre ayarlanır.
+
 ### Dakika (kota) koruması
 1. Odada kimse kalmayınca `EMPTY_GRACE_SECONDS` (60 sn) sonra sunucu VM'i `DELETE` eder.
 2. Sunucu çökse bile Hyperbeam `timeout.offline` (120 sn): bağlı kimse yoksa VM kendiliğinden kapanır.
